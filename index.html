@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Subscription Declutter — test</title>
+<!--
+  RES-5 behavioural test surface. Single self-contained file: open by double-click
+  (file://) OR drop on any free static host (GitHub Pages / Netlify Drop / surge).
+  No backend, no network, no accounts, $0. All logic is a faithful vanilla-JS port
+  of src/subscriptions/{model,analyze,queue,report}.ts.
+
+  Two arms (the hypothesis under test):
+    ?arm=queue  -> one-task-a-day guided declutter (the bet)
+    ?arm=list   -> plain full list (the control)
+  No ?arm -> assigned at random and pinned in localStorage so reloads are stable.
+
+  Measurement is local-only: every interaction is logged to localStorage and the
+  participant clicks "Copy my results" to send the blob back through whatever
+  channel recruited them. See research/RES-5-experiment-protocol.md.
+-->
+<style>
+  :root { --ink:#13151a; --muted:#6b7280; --line:#e5e7eb; --accent:#2563eb; --good:#15803d; --warn:#b45309; --bg:#f8fafc; }
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: var(--ink); background: var(--bg); margin: 0; line-height: 1.5; }
+  .wrap { max-width: 720px; margin: 0 auto; padding: 24px 18px 64px; }
+  h1 { font-size: 1.4rem; margin: 0 0 4px; }
+  h2 { font-size: 1.1rem; margin: 28px 0 10px; }
+  .sub { color: var(--muted); font-size: .92rem; margin: 0 0 18px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:16px; margin:12px 0; }
+  table { width:100%; border-collapse: collapse; }
+  th, td { text-align:left; padding:6px 6px; font-size:.92rem; }
+  th { color: var(--muted); font-weight:600; border-bottom:1px solid var(--line); }
+  input, select { font: inherit; padding:7px 8px; border:1px solid var(--line); border-radius:8px; width:100%; background:#fff; }
+  input[type=number]{ text-align:right; }
+  button { font: inherit; cursor:pointer; border:1px solid var(--line); background:#fff; padding:8px 14px; border-radius:8px; }
+  button.primary { background: var(--accent); color:#fff; border-color: var(--accent); }
+  button.good { background: var(--good); color:#fff; border-color: var(--good); }
+  button.ghost { background:transparent; }
+  .row-actions button { padding:4px 8px; }
+  .totals { font-size:1.5rem; font-weight:700; }
+  .totals small { font-size:.85rem; font-weight:500; color:var(--muted); }
+  .pill { display:inline-block; font-size:.72rem; padding:2px 8px; border-radius:999px; background:#eef2ff; color:#3730a3; margin-right:6px; }
+  .pill.warn { background:#fef3c7; color:#92400e; }
+  .reason { color:var(--muted); font-size:.88rem; }
+  .steps { margin:6px 0 0; padding-left:18px; font-size:.9rem; color:#374151; }
+  .saving { color: var(--good); font-weight:600; }
+  .muted { color: var(--muted); }
+  .hidden { display:none !important; }
+  .taskbox { border:2px solid var(--accent); }
+  .done { opacity:.55; }
+  textarea { width:100%; height:120px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size:.8rem; }
+  .arm-tag { float:right; font-size:.7rem; color:var(--muted); }
+  .cancelled-chk { display:flex; gap:8px; align-items:center; margin-top:8px; font-size:.9rem; }
+  footer { margin-top:32px; color:var(--muted); font-size:.8rem; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <span class="arm-tag" id="armTag"></span>
+  <h1>How much are your subscriptions really costing you?</h1>
+  <p class="sub">Enter the recurring charges you can remember (Netflix, Spotify, gym, iCloud…). Nothing is sent anywhere — this runs entirely in your browser. Takes ~3 minutes.</p>
+
+  <div class="card">
+    <h2 style="margin-top:0">Your subscriptions</h2>
+    <table>
+      <thead>
+        <tr><th style="width:34%">Service</th><th style="width:20%">Amount</th><th style="width:24%">Billing</th><th style="width:16%">Last used</th><th></th></tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <div style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap;">
+      <button id="addRow">+ Add subscription</button>
+      <button id="prefill" class="ghost muted">Fill an example (to try it)</button>
+      <button id="analyzeBtn" class="primary" style="margin-left:auto">See my spend →</button>
+    </div>
+    <p class="muted" style="font-size:.8rem; margin:10px 0 0">Tip: "Last used" is optional — leave it blank if you're not sure. Use your local currency; the math is currency-agnostic.</p>
+  </div>
+
+  <div id="results" class="hidden">
+    <h2>Your recurring spend</h2>
+    <div class="card">
+      <div class="totals" id="totals"></div>
+      <div id="byCategory" style="margin-top:10px"></div>
+    </div>
+
+    <!-- QUEUE ARM -->
+    <div id="armQueue" class="hidden">
+      <h2>Your declutter plan — one task at a time</h2>
+      <p class="sub" id="queueIntro"></p>
+      <div id="queueHost"></div>
+      <div id="queueDone" class="card hidden">🎉 That's the whole plan. Come back tomorrow — or knock out the next one now.</div>
+    </div>
+
+    <!-- LIST ARM -->
+    <div id="armList" class="hidden">
+      <h2>Subscriptions worth a look</h2>
+      <p class="sub" id="listIntro"></p>
+      <div id="listHost"></div>
+    </div>
+
+    <div class="card" style="margin-top:24px">
+      <h2 style="margin-top:0">Last step — send your results back</h2>
+      <p class="muted" style="font-size:.9rem">Tick anything you've actually cancelled (now or later), then copy the summary and send it to whoever shared this with you. This is the only thing we collect, and it's just text you choose to paste.</p>
+      <div id="cancelChecks"></div>
+      <div style="display:flex; gap:8px; margin-top:12px; flex-wrap:wrap;">
+        <button id="copyBtn" class="good">Copy my results</button>
+        <button id="showBlob" class="ghost muted">Show raw text</button>
+      </div>
+      <textarea id="blob" class="hidden" readonly></textarea>
+      <p id="copied" class="saving hidden" style="margin:8px 0 0">Copied! Paste it back to us. Thank you 🙏</p>
+    </div>
+  </div>
+
+  <footer>
+    Research Edge · subscription declutter test. Faked/deferred in this test: bank sync, email-receipt parsing, auto-cancel. Your data never leaves this page.
+  </footer>
+</div>
+
+<script>
+"use strict";
+// ---------- arm assignment ----------
+const params = new URLSearchParams(location.search);
+const LS_ARM = "redge_arm", LS_LOG = "redge_log", LS_PID = "redge_pid";
+function pickArm() {
+  let arm = params.get("arm");
+  if (arm !== "queue" && arm !== "list") arm = localStorage.getItem(LS_ARM);
+  if (arm !== "queue" && arm !== "list") arm = Math.random() < 0.5 ? "queue" : "list";
+  localStorage.setItem(LS_ARM, arm);
+  return arm;
+}
+const ARM = pickArm();
+function pid() {
+  let p = localStorage.getItem(LS_PID);
+  if (!p) { p = "P-" + Math.random().toString(36).slice(2, 7).toUpperCase(); localStorage.setItem(LS_PID, p); }
+  return p;
+}
+const PID = pid();
+document.getElementById("armTag").textContent = "build: " + ARM + " · " + PID;
+
+// ---------- event log (localStorage only) ----------
+function loadLog(){ try { return JSON.parse(localStorage.getItem(LS_LOG)) || []; } catch { return []; } }
+let LOG = loadLog();
+function track(event, data){
+  LOG.push({ t: new Date().toISOString(), event, ...(data||{}) });
+  localStorage.setItem(LS_LOG, JSON.stringify(LOG));
+}
+track("page_open", { arm: ARM, pid: PID });
+
+// ===================================================================
+// Faithful vanilla-JS port of src/subscriptions/* (pure logic).
+// ===================================================================
+const CYCLE_TO_MONTHLY = { weekly: 52/12, monthly: 1, quarterly: 1/3, yearly: 1/12 };
+const monthlyCost = s => s.amount * CYCLE_TO_MONTHLY[s.cycle];
+const annualCost  = s => monthlyCost(s) * 12;
+const daysBetween = (a,b) => Math.floor((new Date(b).getTime() - new Date(a).getTime()) / 86400000);
+
+const CATEGORY_KEYWORDS = [
+  ["streaming", ["netflix","hbo","max","disney","prime video","hulu","paramount","star+"]],
+  ["music", ["spotify","apple music","tidal","deezer","youtube music","pandora"]],
+  ["cloud", ["icloud","google one","dropbox","drive","onedrive","backblaze","aws","s3"]],
+  ["software", ["adobe","figma","notion","microsoft 365","office","canva","github","jetbrains","1password"]],
+  ["fitness", ["gym","smartfit","strava","peloton","fitness","yoga"]],
+  ["news", ["times","journal","medium","substack","el mercurio","la tercera","news"]],
+  ["gaming", ["xbox","playstation","ps plus","nintendo","steam","game pass"]],
+  ["food", ["uber one","rappi","pedidosya","hellofresh","meal"]],
+  ["utilities", ["vpn","nord","express","antivirus","storage"]],
+];
+function inferCategory(name){
+  const n = (name||"").toLowerCase();
+  for (const [cat, kws] of CATEGORY_KEYWORDS) if (kws.some(k => n.includes(k))) return cat;
+  return "other";
+}
+const categoryOf = s => s.category || inferCategory(s.name);
+
+const DEFAULTS = { unusedAfterDays: 60, trialWindowDays: 7 };
+function duplicateCategories(subs){
+  const compete = new Set(["streaming","music","cloud","gaming"]);
+  const counts = new Map();
+  for (const s of subs){ const c = categoryOf(s); if (compete.has(c)) counts.set(c, (counts.get(c)||0)+1); }
+  const dupes = new Set();
+  for (const [c,n] of counts) if (n > 1) dupes.add(c);
+  return dupes;
+}
+function flagsFor(sub, category, dupes, opts){
+  const flags = [];
+  if (sub.lastUsedAt){
+    const idle = daysBetween(sub.lastUsedAt, opts.today);
+    if (idle >= opts.unusedAfterDays) flags.push({ kind:"unused", reason:`Not used in ${idle} days` });
+  } else {
+    flags.push({ kind:"unused", reason:"No usage recorded" });
+  }
+  if (dupes.has(category)) flags.push({ kind:"duplicate", reason:`Multiple ${category} subscriptions` });
+  if (typeof sub.previousAmount === "number" && sub.amount > sub.previousAmount){
+    const pct = Math.round(((sub.amount - sub.previousAmount)/sub.previousAmount)*100);
+    flags.push({ kind:"price_crept", reason:`Price rose ${pct}% (${sub.previousAmount} → ${sub.amount})` });
+  }
+  if (sub.trialEndsAt){
+    const left = daysBetween(opts.today, sub.trialEndsAt);
+    if (left >= 0 && left <= opts.trialWindowDays) flags.push({ kind:"trial_converting", reason:`Free trial converts in ${left} day(s)` });
+  }
+  return flags;
+}
+function analyze(subs, options){
+  options = options || {};
+  const opts = {
+    today: options.today || new Date().toISOString(),
+    unusedAfterDays: options.unusedAfterDays ?? DEFAULTS.unusedAfterDays,
+    trialWindowDays: options.trialWindowDays ?? DEFAULTS.trialWindowDays,
+  };
+  const dupes = duplicateCategories(subs);
+  const items = subs.map(sub => {
+    const category = categoryOf(sub);
+    return { sub, category, monthly: monthlyCost(sub), annual: annualCost(sub), flags: flagsFor(sub, category, dupes, opts) };
+  });
+  const byCatMap = new Map(); let totalMonthly = 0;
+  for (const it of items){
+    totalMonthly += it.monthly;
+    const agg = byCatMap.get(it.category) || { monthly:0, count:0 };
+    agg.monthly += it.monthly; agg.count += 1; byCatMap.set(it.category, agg);
+  }
+  const byCategory = [...byCatMap.entries()].map(([category,a]) => ({ category, ...a })).sort((a,b)=>b.monthly-a.monthly);
+  const candidates = items.filter(it => it.flags.length > 0).sort((a,b)=>b.monthly-a.monthly);
+  return { summary:{ count: items.length, totalMonthly, totalAnnual: totalMonthly*12, byCategory }, items, candidates };
+}
+
+const FLAG_WEIGHT = { trial_converting:4, unused:3, price_crept:2, duplicate:1 };
+const priorityScore = it => it.monthly*10 + it.flags.reduce((s,f)=>s+FLAG_WEIGHT[f.kind],0);
+const PLAYBOOK = [
+  ["netflix", ['Open netflix.com → Account → Membership.', 'Choose "Cancel Membership". Access stays until the period ends.']],
+  ["spotify", ['Go to spotify.com/account → Available plans.', 'Select "Cancel Premium" and confirm. It downgrades to Free at period end.']],
+  ["adobe", ['Sign in at account.adobe.com → Plans → Manage plan → Cancel.', 'Watch for an early-termination fee on annual plans — note it before confirming.']],
+  ["icloud", ['On device: Settings → [your name] → iCloud → Manage Account Storage → Change Storage Plan → Downgrade.']],
+  ["gym", ['Most gyms require written/in-app cancellation with notice — check your contract for the notice period.', 'Send the cancellation in writing and keep the confirmation.']],
+];
+const GENERIC_STEPS = [
+  "Open the service’s website or app → Account / Billing / Subscription.",
+  'Look for "Cancel", "Manage plan" or "Turn off auto-renew".',
+  'If you cannot find it, search "<service> cancel subscription" or email their support.',
+  "Save the cancellation confirmation so you can dispute any future charge.",
+];
+function stepsFor(service){
+  const s = (service||"").toLowerCase();
+  for (const [key, steps] of PLAYBOOK) if (s.includes(key)) return { steps: steps.slice(), generic:false };
+  return { steps: GENERIC_STEPS.slice(), generic:true };
+}
+function buildQueue(analysis){
+  const ranked = analysis.candidates.slice().sort((a,b)=>priorityScore(b)-priorityScore(a));
+  let monthly = 0;
+  const tasks = ranked.map((it,i) => {
+    monthly += it.monthly;
+    const { steps, generic } = stepsFor(it.sub.name);
+    return { day:i+1, service:it.sub.name, monthlySaving:it.monthly, annualSaving:it.annual, reasons:it.flags.map(f=>f.reason), steps, generic };
+  });
+  return { tasks, potentialMonthlySaving:monthly, potentialAnnualSaving:monthly*12 };
+}
+
+// ===================================================================
+// UI
+// ===================================================================
+const fmt = n => Math.round(n).toLocaleString("en-US");
+const rowsEl = document.getElementById("rows");
+function addRow(v){
+  v = v || {};
+  const tr = document.createElement("tr");
+  tr.innerHTML = `
+    <td><input class="f-name" placeholder="Netflix" value="${v.name||""}"></td>
+    <td><input class="f-amount" type="number" min="0" step="any" placeholder="0" value="${v.amount??""}"></td>
+    <td><select class="f-cycle">
+      <option value="monthly">/ month</option>
+      <option value="weekly">/ week</option>
+      <option value="quarterly">/ quarter</option>
+      <option value="yearly">/ year</option>
+    </select></td>
+    <td><input class="f-last" type="date" value="${v.lastUsedAt||""}"></td>
+    <td class="row-actions"><button class="del ghost" title="remove">✕</button></td>`;
+  tr.querySelector(".f-cycle").value = v.cycle || "monthly";
+  tr.querySelector(".del").onclick = () => { tr.remove(); if (!rowsEl.children.length) addRow(); };
+  rowsEl.appendChild(tr);
+}
+function readRows(){
+  const subs = [];
+  for (const tr of rowsEl.children){
+    const name = tr.querySelector(".f-name").value.trim();
+    const amount = parseFloat(tr.querySelector(".f-amount").value);
+    if (!name || !(amount > 0)) continue;
+    const sub = { name, amount, cycle: tr.querySelector(".f-cycle").value };
+    const last = tr.querySelector(".f-last").value;
+    if (last) sub.lastUsedAt = last;
+    subs.push(sub);
+  }
+  return subs;
+}
+
+document.getElementById("addRow").onclick = () => addRow();
+document.getElementById("prefill").onclick = () => {
+  rowsEl.innerHTML = "";
+  [
+    { name:"Netflix", amount:9990, cycle:"monthly", lastUsedAt:"2026-06-01" },
+    { name:"HBO Max", amount:7990, cycle:"monthly", lastUsedAt:"2026-01-10" },
+    { name:"Spotify", amount:5990, cycle:"monthly", lastUsedAt:"2026-06-20" },
+    { name:"iCloud", amount:2990, cycle:"monthly" },
+    { name:"Gym", amount:29990, cycle:"monthly", lastUsedAt:"2026-02-15" },
+  ].forEach(addRow);
+  track("prefill_example");
+};
+addRow();
+
+let lastAnalysis = null, lastQueue = null;
+document.getElementById("analyzeBtn").onclick = () => {
+  const subs = readRows();
+  if (!subs.length){ alert("Add at least one subscription with a name and an amount."); return; }
+  const analysis = analyze(subs, { today: new Date().toISOString() });
+  const queue = buildQueue(analysis);
+  lastAnalysis = analysis; lastQueue = queue;
+  track("analyze", { count: subs.length, totalMonthly: Math.round(analysis.summary.totalMonthly), candidates: analysis.candidates.length, subs: subs.map(s=>({name:s.name, amount:s.amount, cycle:s.cycle, hasLastUsed: !!s.lastUsedAt})) });
+  render(analysis, queue);
+  document.getElementById("results").classList.remove("hidden");
+  document.getElementById("results").scrollIntoView({ behavior:"smooth" });
+};
+
+function render(analysis, queue){
+  const s = analysis.summary;
+  document.getElementById("totals").innerHTML =
+    `${fmt(s.totalMonthly)} <small>/mo</small> &nbsp;·&nbsp; ${fmt(s.totalAnnual)} <small>/yr across ${s.count} subscription(s)</small>`;
+  document.getElementById("byCategory").innerHTML = s.byCategory.map(c =>
+    `<div class="muted" style="font-size:.9rem">${c.category} — ${fmt(c.monthly)}/mo (${c.count})</div>`).join("");
+
+  if (ARM === "queue") renderQueue(queue);
+  else renderList(queue);
+
+  // cancellation self-report (shared across arms)
+  const checks = document.getElementById("cancelChecks");
+  checks.innerHTML = queue.tasks.length
+    ? queue.tasks.map((t,i) =>
+        `<label class="cancelled-chk"><input type="checkbox" class="cxl" data-svc="${encodeURIComponent(t.service)}" data-save="${Math.round(t.monthlySaving)}"> I cancelled <b>&nbsp;${t.service}</b> <span class="muted">(saves ${fmt(t.monthlySaving)}/mo)</span></label>`).join("")
+    : `<p class="muted">Nothing was flagged for you — leave this blank.</p>`;
+  checks.querySelectorAll(".cxl").forEach(cb => cb.onchange = () => {
+    track("cancel_toggle", { service: decodeURIComponent(cb.dataset.svc), cancelled: cb.checked, monthlySaving: Number(cb.dataset.save) });
+  });
+}
+
+function renderQueue(queue){
+  document.getElementById("armQueue").classList.remove("hidden");
+  document.getElementById("armList").classList.add("hidden");
+  document.getElementById("queueIntro").textContent =
+    queue.tasks.length
+      ? `We won't dump a list on you. Here's just today's one task. Cancel it all and you'd free ${fmt(queue.potentialMonthlySaving)}/mo (${fmt(queue.potentialAnnualSaving)}/yr) — but do one at a time.`
+      : "Nothing flagged — your subscriptions look lean. 🎉";
+  const host = document.getElementById("queueHost");
+  host.innerHTML = "";
+  let shown = 0;
+  function showNext(){
+    if (shown >= queue.tasks.length){ document.getElementById("queueDone").classList.remove("hidden"); return; }
+    const t = queue.tasks[shown]; shown++;
+    track("queue_task_shown", { day: t.day, service: t.service });
+    const div = document.createElement("div");
+    div.className = "card taskbox";
+    div.innerHTML = `
+      <div><span class="pill">TODAY · TASK ${t.day} OF ${queue.tasks.length}</span></div>
+      <h3 style="margin:8px 0 2px">${t.service} <span class="saving">— save ${fmt(t.monthlySaving)}/mo</span></h3>
+      ${t.reasons.map(r=>`<div class="reason">• ${r}</div>`).join("")}
+      <div class="muted" style="margin-top:8px; font-weight:600">How to cancel${t.generic?" (generic)":""}:</div>
+      <ol class="steps">${t.steps.map(x=>`<li>${x}</li>`).join("")}</ol>
+      <div style="display:flex; gap:8px; margin-top:12px;">
+        <button class="primary mark-done">I did this ✓</button>
+        <button class="ghost skip">Skip for now</button>
+      </div>`;
+    div.querySelector(".mark-done").onclick = () => { track("queue_task_done", { day:t.day, service:t.service }); div.classList.add("done"); showNext(); };
+    div.querySelector(".skip").onclick = () => { track("queue_task_skip", { day:t.day, service:t.service }); div.classList.add("done"); showNext(); };
+    host.appendChild(div);
+    div.scrollIntoView({ behavior:"smooth", block:"nearest" });
+  }
+  document.getElementById("queueDone").classList.add("hidden");
+  showNext();
+}
+
+function renderList(queue){
+  document.getElementById("armList").classList.remove("hidden");
+  document.getElementById("armQueue").classList.add("hidden");
+  document.getElementById("listIntro").textContent =
+    queue.tasks.length
+      ? `Here's everything worth reviewing. Cancel it all and you'd free ${fmt(queue.potentialMonthlySaving)}/mo (${fmt(queue.potentialAnnualSaving)}/yr).`
+      : "Nothing flagged — your subscriptions look lean. 🎉";
+  const host = document.getElementById("listHost");
+  host.innerHTML = "";
+  if (!queue.tasks.length) return;
+  const card = document.createElement("div"); card.className = "card";
+  card.innerHTML = queue.tasks.map(t => `
+    <div style="padding:10px 0; border-bottom:1px solid var(--line)">
+      <b>${t.service}</b> <span class="saving">— save ${fmt(t.monthlySaving)}/mo</span>
+      ${t.reasons.map(r=>`<div class="reason">• ${r}</div>`).join("")}
+      <details style="margin-top:6px"><summary class="muted" style="cursor:pointer; font-size:.88rem">How to cancel${t.generic?" (generic)":""}</summary>
+      <ol class="steps">${t.steps.map(x=>`<li>${x}</li>`).join("")}</ol></details>
+    </div>`).join("");
+  host.appendChild(card);
+  track("list_shown", { candidates: queue.tasks.length });
+}
+
+// ---------- export / send-back ----------
+function buildBlob(){
+  const cancelled = [...document.querySelectorAll(".cxl:checked")].map(cb => ({ service: decodeURIComponent(cb.dataset.svc), monthlySaving: Number(cb.dataset.save) }));
+  return {
+    participant: PID,
+    arm: ARM,
+    submittedAt: new Date().toISOString(),
+    totalMonthly: lastAnalysis ? Math.round(lastAnalysis.summary.totalMonthly) : null,
+    candidateCount: lastAnalysis ? lastAnalysis.candidates.length : null,
+    cancelledNow: cancelled,
+    eventLog: LOG,
+  };
+}
+document.getElementById("showBlob").onclick = () => {
+  const ta = document.getElementById("blob");
+  ta.value = JSON.stringify(buildBlob(), null, 2);
+  ta.classList.toggle("hidden");
+};
+document.getElementById("copyBtn").onclick = async () => {
+  const text = JSON.stringify(buildBlob());
+  track("results_copied", { cancelledCount: document.querySelectorAll(".cxl:checked").length });
+  try { await navigator.clipboard.writeText(text); }
+  catch { const ta = document.getElementById("blob"); ta.value = JSON.stringify(buildBlob(), null, 2); ta.classList.remove("hidden"); ta.select(); document.execCommand && document.execCommand("copy"); }
+  document.getElementById("copied").classList.remove("hidden");
+};
+</script>
+</body>
+</html>
